@@ -1,0 +1,23 @@
+// Grafana Alloy: scrape every Headway service and push to Grafana Cloud Free.
+// Free tier limit is 10k active series; Headway exports well under 200.
+
+prometheus.scrape "headway" {
+  targets = [
+    {"__address__" = "ingest:9100",    "service" = "ingest"},
+    {"__address__" = "processor:9100", "service" = "processor"},
+    {"__address__" = "archiver:9100",  "service" = "archiver"},
+    {"__address__" = "api:8000",       "service" = "api"},
+  ]
+  scrape_interval = "15s"
+  forward_to      = [prometheus.remote_write.grafana_cloud.receiver]
+}
+
+prometheus.remote_write "grafana_cloud" {
+  endpoint {
+    url = sys.env("GRAFANA_PROM_URL")
+    basic_auth {
+      username = sys.env("GRAFANA_PROM_USER")
+      password = sys.env("GRAFANA_PROM_TOKEN")
+    }
+  }
+}

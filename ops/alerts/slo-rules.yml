@@ -1,0 +1,70 @@
+# Prometheus rules for Headway's SLOs (load into Grafana Cloud's Mimir ruler,
+# e.g. with `mimirtool rules load`). See docs/slo.md for the reasoning.
+#
+# SLO 1 freshness: 99% of minutes, the processor has applied feed data that is
+#                  less than 90 s old. Error budget: 1% = ~7.2 h per 30 days.
+# SLO 2 API:       99.5% of API requests succeed (non-5xx) over 30 days.
+#
+# Multi-window, multi-burn-rate alerts (Google SRE workbook, chapter 5):
+# page at 14.4x burn over 1 h (confirmed over 5 m), ticket at 6x over 6 h.
+
+groups:
+  - name: headway-slo-recording
+    interval: 1m
+    rules:
+      - record: headway:freshness_bad:ratio_rate5m
+        expr: avg_over_time((headway_pipeline_freshness_seconds > bool 90)[5m:30s])
+      - record: headway:freshness_bad:ratio_rate1h
+        expr: avg_over_time((headway_pipeline_freshness_seconds > bool 90)[1h:1m])
+      - record: headway:freshness_bad:ratio_rate6h
+        expr: avg_over_time((headway_pipeline_freshness_seconds > bool 90)[6h:1m])
+      - record: headway:api_errors:ratio_rate5m
+        expr: |
+          sum(rate(headway_http_requests_total{code_class="5xx"}[5m]))
+          / clamp_min(sum(rate(headway_http_requests_total[5m])), 1e-9)
+      - record: headway:api_errors:ratio_rate1h
+        expr: |
+          sum(rate(headway_http_requests_total{code_class="5xx"}[1h]))
+          / clamp_min(sum(rate(headway_http_requests_total[1h])), 1e-9)
+      - record: headway:api_errors:ratio_rate6h
+        expr: |
+          sum(rate(headway_http_requests_total{code_class="5xx"}[6h]))
+          / clamp_min(sum(rate(headway_http_requests_total[6h])), 1e-9)
+
+  - name: headway-slo-alerts
+    rules:
+      - alert: HeadwayFreshnessBudgetBurnFast
+        expr: headway:freshness_bad:ratio_rate1h > (14.4 * 0.01) and headway:freshness_bad:ratio_rate5m > (14.4 * 0.01)
+        labels: { severity: page }
+        annotations:
+          summary: "Train data is going stale fast (2% of the 30-day budget in 1 h)"
+          runbook: "docs/runbook.md#stale-data"
+      - alert: HeadwayFreshnessBudgetBurnSlow
+        expr: headway:freshness_bad:ratio_rate6h > (6 * 0.01)
+        labels: { severity: ticket }
+        annotations:
+          summary: "Train data freshness is eating the error budget (5% in 6 h)"
+          runbook: "docs/runbook.md#stale-data"
+      - alert: HeadwayApiBudgetBurnFast
+        expr: headway:api_errors:ratio_rate1h > (14.4 * 0.005) and headway:api_errors:ratio_rate5m > (14.4 * 0.005)
+        labels: { severity: page }
+        annotations:
+          summary: "API error rate is burning the availability budget fast"
+          runbook: "docs/runbook.md#api-errors"
+
+  - name: headway-symptoms
+    rules:
+      - alert: HeadwayFeedFetchFailing
+        expr: sum(rate(headway_feed_fetch_total{outcome!~"ok|not_modified"}[10m])) / sum(rate(headway_feed_fetch_total[10m])) > 0.5
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: "Most VBB fetches fail; check https://production.gtfsrt.vbb.de/news.atom.xml"
+          runbook: "docs/runbook.md#feed-fetch-failing"
+      - alert: HeadwayConsumerLagging
+        expr: headway_consumer_lag_events > 5000
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.consumer }} is {{ $value }} events behind the log"
+          runbook: "docs/runbook.md#consumer-lag"

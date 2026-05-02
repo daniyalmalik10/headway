@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Headway · Berlin rail reliability</title>
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --ink:#e6e8ec; --muted:#8b93a3; --line:#2a2f3a;
+          --actual:#5aa9ff; --pred:#5aa9ff88; --bunch:#ff6b6b; --gap:#ffb347; --ok:#3ecf8e; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; gap:16px; align-items:center; padding:12px 20px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0 12px 0 0; }
+  select, input, button { background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:5px 8px; font:inherit; }
+  button { cursor:pointer; } button.on { border-color:var(--actual); }
+  #fresh { margin-left:auto; color:var(--muted); } #fresh b.ok { color:var(--ok); } #fresh b.bad { color:var(--bunch); }
+  main { display:grid; grid-template-columns: 1fr 340px; gap:16px; padding:16px 20px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .panel h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 8px; }
+  #chart svg { width:100%; height:auto; display:block; }
+  .note { color:var(--muted); font-size:12px; }
+  .banner { background:#3a2f12; color:#ffd88a; padding:6px 20px; font-size:13px; display:none; }
+  .inc { border-left:3px solid var(--gap); padding:4px 8px; margin:6px 0; }
+  .inc.bunching { border-color:var(--bunch); }
+  table { border-collapse:collapse; width:100%; font-size:12px; }
+  th, td { text-align:right; padding:3px 4px; border-bottom:1px solid var(--line); }
+  th:first-child, td:first-child { text-align:left; }
+  .win { color:var(--ok); } .lose { color:var(--bunch); }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="banner" id="simBanner">Synthetic data from the built-in simulator, not real VBB trains.</div>
+<header>
+  <h1>Headway</h1>
+  <label>Line <select id="line"></select></label>
+  <label>Direction <select id="dir"></select></label>
+  <label>Window <select id="mins"><option>30</option><option selected>60</option><option>120</option></select> min</label>
+  <button id="liveBtn" class="on">Live</button>
+  <label>Time machine <input type="datetime-local" id="at"></label>
+  <button id="playBtn">Replay 60×</button>
+  <span id="fresh">feed: <b>–</b></span>
+</header>
+<main>
+  <section class="panel" id="chart"><h2>Time–distance (Marey) chart</h2><div id="svg"></div>
+    <p class="note">Each line is a train: time runs left to right, stations top to bottom. Solid = inferred actual arrivals, dashed = VBB's current prediction. Lines squeezing together = bunching; wide empty bands = gaps.</p>
+  </section>
+  <aside>
+    <section class="panel"><h2>Incidents in window</h2><div id="incidents" class="note">None.</div></section>
+    <section class="panel" style="margin-top:16px"><h2>Prediction scorecard</h2><div id="score" class="note">No scorecard yet.</div></section>
+  </aside>
+</main>
+<script>
+const API = (new URLSearchParams(location.search).get("api")) || window.HEADWAY_API || "";
+const $ = (id) => document.getElementById(id);
+let mode = "live", playTimer = null, playAt = null, lines = [];
+
+async function j(path) { const r = await fetch(API + path); if (!r.ok) throw new Error(path + " " + r.status); return r.json(); }
+const fmt = (t) => new Date(t * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Berlin" });
+
+async function init() {
+  lines = await j("/api/lines");
+  $("line").innerHTML = lines.map(l => `<option value="${l.route_id}">${l.short_name}</option>`).join("");
+  $("simBanner").style.display = lines.some(l => l.route_id.startsWith("sim-")) ? "block" : "none";
+  onLine();
+  loadScore();
+  const es = new EventSource(API + "/api/stream");
+  es.addEventListener("tick", (e) => {
+    const d = JSON.parse(e.data); if (!d.feed_ts) return;
+    const age = d.server_ts - d.feed_ts;
+    $("fresh").innerHTML = `feed: <b class="${age < 90 ? "ok" : "bad"}">${age}s old</b>`;
+  });
+  es.addEventListener("incident", () => { if (mode === "live") draw(); });
+  setInterval(() => { if (mode === "live") draw(); }, 10000);
+}
+
+function onLine() {
+  const l = lines.find(x => x.route_id === $("line").value);
+  $("dir").innerHTML = (l?.directions || [0]).map(d => `<option>${d}</option>`).join("");
+  draw();
+}
+
+async function draw() {
+  const route = $("line").value; if (!route) return;
+  let q = `?direction=${$("dir").value}&minutes=${$("mins").value}`;
+  if (mode !== "live" && playAt) q += `&at=${playAt}`;
+  const d = await j(`/api/lines/${encodeURIComponent(route)}/marey${q}`);
+  renderMarey(d); renderIncidents(d.incidents);
+}
+
+function renderMarey(d) {
+  const W = 900, H = Math.max(260, d.stops.length * 26 + 50), L = 150, R = 20, T = 20, B = 30;
+  let [t0, t1] = d.window;
+  // In live mode show predictions 15 min into the future.
+  if (mode === "live") t1 += 900;
+  const x = (t) => L + (t - t0) / (t1 - t0) * (W - L - R);
+  const y = (i) => T + i * (H - T - B) / Math.max(1, d.stops.length - 1);
+  const parts = [`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Marey chart">`];
+  d.stops.forEach((s, i) => parts.push(
+    `<line x1="${L}" x2="${W - R}" y1="${y(i)}" y2="${y(i)}" stroke="#2a2f3a"/>`,
+    `<text x="${L - 8}" y="${y(i) + 4}" fill="#8b93a3" font-size="11" text-anchor="end">${esc(s.name).slice(0, 22)}</text>`));
+  for (let t = Math.ceil(t0 / 600) * 600; t <= t1; t += 600)
+    parts.push(`<line x1="${x(t)}" x2="${x(t)}" y1="${T}" y2="${H - B}" stroke="#20242d"/>`,
+               `<text x="${x(t)}" y="${H - 10}" fill="#8b93a3" font-size="11" text-anchor="middle">${fmt(t)}</text>`);
+  const bad = new Set(d.incidents.filter(i => !i.closed_ts).flatMap(i => [i.leader_trip, i.follower_trip]));
+  for (const tr of d.trips) {
+    const col = bad.has(tr.trip_id) ? "var(--bunch)" : "var(--actual)";
+    const pts = (a) => a.filter(p => p[1] >= t0 && p[1] <= t1).map(p => `${x(p[1]).toFixed(1)},${y(p[0]).toFixed(1)}`).join(" ");
+    if (tr.actual.length) parts.push(`<polyline points="${pts(tr.actual)}" fill="none" stroke="${col}" stroke-width="1.8"><title>${esc(tr.trip_id)}</title></polyline>`);
+    if (tr.predicted.length && mode === "live") {
+      const chain = tr.actual.length ? [tr.actual[tr.actual.length - 1], ...tr.predicted] : tr.predicted;
+      parts.push(`<polyline points="${pts(chain)}" fill="none" stroke="${col}" stroke-opacity=".55" stroke-dasharray="4 3" stroke-width="1.4"/>`);
+    }
+  }
+  if (mode === "live") parts.push(`<line x1="${x(d.window[1])}" x2="${x(d.window[1])}" y1="${T}" y2="${H - B}" stroke="#e6e8ec55" stroke-dasharray="2 4"/>`);
+  parts.push("</svg>");
+  $("svg").innerHTML = parts.join("");
+}
+
+function renderIncidents(list) {
+  if (!list.length) { $("incidents").textContent = "None."; return; }
+  $("incidents").innerHTML = list.slice(-12).reverse().map(i => `
+    <div class="inc ${i.kind}"><b>${i.kind}</b> ${i.closed_ts ? "(closed)" : "<b>open</b>"} · ${fmt(i.opened_ts)}
+    <div class="note">${esc(i.leader_trip)} → ${esc(i.follower_trip)} · worst ratio ${(+i.worst_ratio).toFixed(2)} · ${i.observations} stops</div></div>`).join("");
+}
+
+async function loadScore() {
+  try {
+    const s = await j("/api/scorecard");
+    const rows = s.by_horizon.map(r => `<tr><td>${r.horizon}</td><td>${r.mae_model_s}</td><td>${r.mae_vbb_s}</td><td>${r.mae_persistence_s}</td>
+      <td class="${r.skill_vs_vbb > 0 ? "win" : "lose"}">${(r.skill_vs_vbb * 100).toFixed(0)}%</td><td>${(r.coverage_p10_p90 * 100).toFixed(0)}%</td></tr>`).join("");
+    $("score").innerHTML = `<p class="note">${esc(s.data_label)} · test days ${s.test_dates.join(", ")} · n=${s.overall.n}</p>
+      <table><tr><th>Horizon</th><th>Ours</th><th>VBB</th><th>Naive</th><th>Skill</th><th>p10–p90</th></tr>${rows}</table>
+      <p class="note">MAE in seconds. Skill = error reduction vs VBB on identical samples. Band coverage target: 80%.</p>`;
+  } catch { /* no scorecard yet */ }
+}
+
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+$("line").onchange = onLine; $("dir").onchange = draw; $("mins").onchange = draw;
+$("liveBtn").onclick = () => { mode = "live"; clearInterval(playTimer); $("liveBtn").classList.add("on"); draw(); };
+$("at").onchange = () => { mode = "past"; playAt = Math.floor(new Date($("at").value).getTime() / 1000); $("liveBtn").classList.remove("on"); draw(); };
+$("playBtn").onclick = () => {
+  if (!playAt) { alert("Pick a time in the time machine first."); return; }
+  mode = "past"; $("liveBtn").classList.remove("on"); clearInterval(playTimer);
+  playTimer = setInterval(() => { playAt += 60; draw(); }, 1000);  // 1 min of history per second
+};
+init().catch(e => { $("svg").innerHTML = `<p class="note">Could not reach the API: ${esc(e.message)}</p>`; });
+</script>
+</body>
+</html>

@@ -1,0 +1,92 @@
+# Headway: `docker compose up` runs against live VBB data.
+# `docker compose --profile sim up` runs against the built-in simulator instead
+# (set HEADWAY_FEED_URL=http://sim:8001/data in .env, and load-static --sim).
+# `--profile observability` adds Grafana Alloy, which ships metrics to Grafana Cloud.
+
+x-app: &app
+  image: headway:local
+  build: .
+  restart: unless-stopped
+  env_file: .env
+  environment:
+    HEADWAY_DATABASE_URL: postgresql://headway:headway@db:5432/headway
+  volumes:
+    - ./data:/home/headway/data
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: headway
+      POSTGRES_PASSWORD: headway
+      POSTGRES_DB: headway
+    command: ["postgres", "-c", "shared_buffers=256MB", "-c", "max_connections=40"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U headway"]
+      interval: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits: { memory: 1g }
+
+  migrate:
+    <<: *app
+    restart: "no"
+    command: ["migrate"]
+
+  ingest:
+    <<: *app
+    command: ["ingest"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    deploy: { resources: { limits: { memory: 512m } } }
+
+  processor:
+    <<: *app
+    command: ["processor"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    deploy: { resources: { limits: { memory: 1g } } }
+
+  archiver:
+    <<: *app
+    command: ["archiver"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    deploy: { resources: { limits: { memory: 512m } } }
+
+  api:
+    <<: *app
+    command: ["api", "--port", "8000"]
+    ports: ["8000:8000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    deploy: { resources: { limits: { memory: 512m } } }
+
+  sim:
+    <<: *app
+    profiles: ["sim"]
+    command: ["sim-server", "--port", "8001"]
+    depends_on: []
+    environment:
+      HEADWAY_SIM_OUTAGE_FILE: /home/headway/data/sim-outage
+      HEADWAY_SIM_ERROR_RATE: ${HEADWAY_SIM_ERROR_RATE:-0}
+      HEADWAY_SIM_STALE_RATE: ${HEADWAY_SIM_STALE_RATE:-0}
+
+  alloy:
+    image: grafana/alloy:latest
+    profiles: ["observability"]
+    restart: unless-stopped
+    env_file: .env
+    command: ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy"]
+    volumes:
+      - ./ops/grafana/config.alloy:/etc/alloy/config.alloy:ro
+
+volumes:
+  pgdata:
