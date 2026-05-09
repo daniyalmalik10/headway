@@ -15,19 +15,19 @@ runs on free infrastructure with written SLOs.
 > archive first. Real-world skill will be lower; the method is what this table shows.
 
 Backtest: 14 simulated days, trained on the first 10 and tested on the last 4, about
-100k predictions. MAE in seconds of the predicted delay at the target stop.
+116k predictions. MAE in seconds of the predicted delay at the target stop.
 
 | Horizon | Headway p50 | VBB-style prediction | Persistence | Skill vs VBB | p10–p90 coverage |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 5–10 min | 17.8 | 25.0 | 34.1 | 29% | 78% |
-| 10–20 min | 29.1 | 43.8 | 52.1 | 34% | 75% |
-| 20–30 min | 48.2 | 65.5 | 73.7 | 27% | 73% |
+| 5–10 min | 22.4 | 34.2 | 44.3 | 35% | 78% |
+| 10–20 min | 37.2 | 56.4 | 66.4 | 34% | 77% |
+| 20–30 min | 58.5 | 78.6 | 89.2 | 26% | 76% |
 
-The gain is largest on the frequent line (sim-u1, 37–43%) and small on the 10-minute
-line (sim-s1, 6–13%), because the model learns bunching dynamics from the headway to
+The gain is largest on the frequent line (sim-u1, 30–40%) and small on the 10-minute
+line (sim-s1, 9–16%), because the model learns bunching dynamics from the headway to
 the train in front. The bands under-cover (target 80%); conformal calibration is the
 planned fix. Reproduce it with:
-`headway simulate --days 14 --start 2026-11-23 && headway backtest --archive data/sim-archive`.
+`headway simulate --days 14 --start 2026-05-02 && headway backtest --archive data/sim-archive`.
 
 ## Architecture
 

@@ -1,6 +1,6 @@
 # ADR 0004: Scope cuts and how the model is judged
 
-**Status:** accepted · 2026-12-11
+**Status:** accepted · 2026-05-02
 
 ## Scope
 v1 covers **U-Bahn and S-Bahn only**. Headway (bunching/gap) alerts only make sense
@@ -28,5 +28,5 @@ on frequent, fixed lines, and rail keeps the data volume small enough for one fr
   they can only see what had been published then. Train and test are split by service date.
 - **Reporting:** MAE per line and horizon bucket, skill vs VBB (1 − MAE_ours / MAE_vbb) and p10–p90 coverage
   (target 80%). Lines where we lose are published too.
-- Under-coverage (about 75% on synthetic data) is expected from raw quantile regression;
+- Under-coverage (about 77% on synthetic data) is expected from raw quantile regression;
   split-conformal calibration on a held-out day is the planned fix.

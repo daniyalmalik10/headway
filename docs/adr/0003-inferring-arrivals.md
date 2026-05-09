@@ -1,6 +1,6 @@
 # ADR 0003: Inferring actual arrivals from a predictions-only feed
 
-**Status:** accepted · 2026-12-11
+**Status:** accepted · 2026-05-02
 
 ## Context
 VBB's GTFS-RT feed publishes TripUpdates (predicted arrival per stop) and no vehicle

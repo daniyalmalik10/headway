@@ -1,6 +1,6 @@
 # ADR 0002: Functional core, feed time, and checkpoints for deterministic replay
 
-**Status:** accepted · 2026-12-11
+**Status:** accepted · 2026-05-02
 
 ## Context
 The project's central claims are that live results can be reproduced from the

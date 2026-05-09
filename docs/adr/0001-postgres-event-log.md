@@ -1,6 +1,6 @@
 # ADR 0001: Postgres is the event log (not Kafka/Redpanda)
 
-**Status:** accepted · 2026-12-11
+**Status:** accepted · 2026-05-02
 
 ## Context
 Headway needs an ordered, durable log between ingest and its consumers, so that
