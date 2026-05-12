@@ -45,6 +45,16 @@ CREATE TABLE IF NOT EXISTS static_trips (
     route_id     TEXT NOT NULL,
     direction_id INT
 );
+-- When each trip runs, for scripts/coverage.sql. Seconds count from the start of the
+-- service day (noon minus 12 h) and exceed 86400 for trips after midnight, as in GTFS.
+ALTER TABLE static_trips ADD COLUMN IF NOT EXISTS service_id TEXT;
+ALTER TABLE static_trips ADD COLUMN IF NOT EXISTS first_departure_s INT;
+ALTER TABLE static_trips ADD COLUMN IF NOT EXISTS last_arrival_s INT;
+CREATE TABLE IF NOT EXISTS service_dates (
+    service_id   TEXT NOT NULL,
+    service_date DATE NOT NULL,
+    PRIMARY KEY (service_id, service_date)
+);
 
 -- Derived data, written by the processor.
 CREATE TABLE IF NOT EXISTS arrivals (

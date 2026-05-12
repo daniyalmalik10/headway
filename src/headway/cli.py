@@ -78,7 +78,7 @@ def cmd_load_static(args: argparse.Namespace) -> None:
         if args.download or not path.exists():
             logging.info("downloading static GTFS from %s", settings.static_gtfs_url)
             static_gtfs.download(settings.static_gtfs_url, path, settings.user_agent)
-        meta = static_gtfs.extract_rail(path, settings.route_types)
+        meta = static_gtfs.extract_rail(path, settings.route_types, settings.agency_names)
     static_gtfs.store(conn, meta)
     print(
         f"loaded {len(meta['routes'])} routes, {len(meta['stops'])} stops, "
@@ -204,7 +204,7 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(fn=cmd_load_static)
 
     p = sub.add_parser("simulate", help="write simulated days straight into a Parquet archive")
-    p.add_argument("--start", default="2026-11-30")
+    p.add_argument("--start", default="2026-05-02")
     p.add_argument("--days", type=int, default=8)
     p.add_argument("--interval", type=int, default=30)
     p.add_argument("--seed", type=int, default=7)

@@ -25,10 +25,14 @@ class Settings(BaseSettings):
     request_timeout_s: float = 20.0
 
     # --- static GTFS (schedules, stops, which routes are rail)
-    static_gtfs_url: str = "https://www.vbb.de/vbbgtfs"
+    static_gtfs_url: str = "https://www.vbb.de/gtfs"
     static_gtfs_path: Path = Path("data/static/vbb-gtfs.zip")
-    # GTFS route types to keep: 1 subway, 2 rail, 100-117 rail (extended), 400-405 urban rail.
-    route_types: list[int] = [1, 2, 100, 102, 103, 106, 109, 400, 401, 402, 403]
+    # GTFS route types to keep, as VBB uses them: 109 S-Bahn, 400 U-Bahn. Regional trains
+    # (2, 100, 106) are out of scope, see ADR 0004.
+    route_types: list[int] = [109, 400]
+    # Type 109 also covers DB Regio's S1/S4/S6 around Magdeburg, Leipzig and Dresden, so
+    # filter by operator too. Names must match agency.txt; an empty list keeps every operator.
+    agency_names: list[str] = ["S-Bahn Berlin GmbH", "Berliner Verkehrsbetriebe"]
 
     # --- processing
     finalize_grace_s: int = 90
