@@ -8,6 +8,11 @@ Its predictions are scored against VBB's own published predictions, on the same 
 Every number it produces can be reproduced by replaying its Parquet archive, and it
 runs on free infrastructure with written SLOs.
 
+![Marey chart of a simulated U-Bahn line: each diagonal line is a train moving from station to station over an hour, solid for past arrivals and dashed for predictions](docs/img/marey.png)
+
+*Each line is a train: solid is where it has been, dashed is where it is predicted to go.
+Lines squeezing together mean bunching, wide bands mean gaps. Simulator data, not real trains.*
+
 ## Scorecard
 
 > **These numbers are from the built-in simulator, not real VBB data.** VBB publishes

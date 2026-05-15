@@ -12,7 +12,7 @@ Total cost: €0. Everything below uses free tiers checked in December 2026.
    ```bash
    sudo apt-get update && sudo apt-get install -y docker.io docker-compose-v2 git
    sudo usermod -aG docker $USER && newgrp docker
-   git clone https://github.com/<you>/headway && cd headway
+   git clone https://github.com/daniyalmalik10/headway && cd headway
    cp .env.example .env && nano .env        # set HEADWAY_USER_AGENT with your contact
    docker compose build
    docker compose run --rm api load-static  # downloads VBB static GTFS, keeps rail
