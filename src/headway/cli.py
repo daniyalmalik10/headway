@@ -161,6 +161,33 @@ def cmd_backtest(args: argparse.Namespace) -> None:
     print(f"model -> {out_dir}, scorecard -> {card_path}")
 
 
+def cmd_export_demo(args: argparse.Namespace) -> None:
+    from headway import archive, demo, eventlog
+
+    settings = get_settings()
+    day = date.fromisoformat(args.date)
+    start, end = demo.berlin_ts(day, args.start), demo.berlin_ts(day, args.end)
+    card = settings.scorecard_path
+    # Replay from the beginning of the archive, as the processor did live.
+    events = (e for _seq, e in archive.read_events(Path(args.archive), end_ts=end + 1))
+    try:
+        meta = demo.export_demo(
+            events,
+            demo.load_static(eventlog.connect(settings.database_url)),
+            day,
+            start,
+            end,
+            Path(args.out),
+            json.loads(card.read_text()) if card.exists() else None,
+            settings.finalize_grace_s,
+        )
+    except ValueError as e:
+        raise SystemExit(f"export-demo: {e}") from e
+    if not card.exists():
+        logging.warning("no scorecard at %s; the demo will show none", card)
+    print(f"wrote {meta['source']} demo for {args.date} {args.start}-{args.end} to {args.out}")
+
+
 def cmd_api(args: argparse.Namespace) -> None:
     import uvicorn
 
@@ -229,6 +256,14 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--model-dir")
     p.add_argument("--scorecard")
     p.set_defaults(fn=cmd_backtest)
+
+    p = sub.add_parser("export-demo", help="save a recorded period as static files for the page")
+    p.add_argument("--date", required=True, help="YYYY-MM-DD")
+    p.add_argument("--start", default="07:00", help="HH:MM, Berlin time")
+    p.add_argument("--end", default="10:00", help="HH:MM, Berlin time")
+    p.add_argument("--archive", default=str(get_settings().archive_dir))
+    p.add_argument("--out", default="demo")
+    p.set_defaults(fn=cmd_export_demo)
 
     for name, fn, port in (("api", cmd_api, 8000), ("sim-server", cmd_sim_server, 8001)):
         p = sub.add_parser(name)

@@ -74,6 +74,20 @@ restarts exact, and backtests leak-free.
 What was deliberately left out (Kafka, TimescaleDB, LLMs, buses and trams, vehicle
 positions) and why is in [ADR 0004](docs/adr/0004-scope-and-evaluation.md).
 
+## Deploy it
+
+The default deployment is a static site on Cloudflare Pages that replays a recorded
+period, so it needs no server. Record with the live setup below, then:
+
+```bash
+docker compose exec processor headway export-demo --date YYYY-MM-DD --start 07:00 --end 10:00 --out data/demo
+./scripts/deploy_pages.sh data/demo
+```
+
+With no API to talk to, the page loads those files, says which day they were recorded,
+and **Replay 60×** plays them. A live server, for example on Oracle Cloud's free tier, is
+optional. Both are described in [docs/deploy.md](docs/deploy.md).
+
 ## Run it
 
 **With the simulator** (no network needed, good for a first look):

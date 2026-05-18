@@ -26,6 +26,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from headway import metrics
 from headway.config import Settings, get_settings
+from headway.marey import LINES_SQL, build_marey
 
 log = logging.getLogger("headway.api")
 STATIC = Path(__file__).parent / "static"
@@ -147,12 +148,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/lines")
     async def lines() -> list[dict[str, Any]]:
-        return await fetch(
-            """SELECT r.route_id, r.short_name, r.route_type, r.color,
-                      array_agg(p.direction_id ORDER BY p.direction_id) AS directions
-               FROM routes r JOIN route_patterns p USING (route_id)
-               GROUP BY r.route_id ORDER BY r.short_name"""
-        )
+        return await fetch(LINES_SQL)
 
     @app.get("/api/lines/{route_id}/marey")
     async def marey(
@@ -183,7 +179,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             at = head[0]["t"] or int(time.time())
         start = at - minutes * 60
-        idx = {s: i for i, s in enumerate(stop_ids)}
         arr = await fetch(
             """SELECT trip_id, start_date, stop_id, actual_ts, scheduled_ts, delay_s FROM arrivals
                WHERE route_id=%s AND direction_id=%s AND actual_ts BETWEEN %s AND %s
@@ -193,35 +188,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             start,
             at,
         )
-        trips: dict[str, dict[str, Any]] = {}
-        for a in arr:
-            if a["stop_id"] not in idx:
-                continue
-            t = trips.setdefault(
-                a["trip_id"], {"trip_id": a["trip_id"], "actual": [], "predicted": []}
-            )
-            t["actual"].append([idx[a["stop_id"]], a["actual_ts"], a["delay_s"]])
         live = await fetch(
             "SELECT trip_id, upcoming FROM trip_state WHERE route_id=%s AND direction_id=%s",
             route_id,
             direction,
         )
-        for row in live:
-            ups = (
-                row["upcoming"]
-                if isinstance(row["upcoming"], list)
-                else json.loads(row["upcoming"])
-            )
-            pts = [
-                [idx[u["stop_id"]], u["t"], u["delay"]]
-                for u in ups
-                if u["stop_id"] in idx and u["t"]
-            ]
-            if pts:
-                t = trips.setdefault(
-                    row["trip_id"], {"trip_id": row["trip_id"], "actual": [], "predicted": []}
-                )
-                t["predicted"] = pts
         incidents = await fetch(
             """SELECT * FROM incidents WHERE route_id=%s AND direction_id=%s
                AND last_ts >= %s AND opened_ts <= %s ORDER BY opened_ts""",
@@ -230,14 +201,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             start,
             at,
         )
-        return {
-            "route_id": route_id,
-            "direction": direction,
-            "window": [start, at],
-            "stops": [{"stop_id": s, "name": names.get(s, s)} for s in stop_ids],
-            "trips": list(trips.values()),
-            "incidents": incidents,
-        }
+        return build_marey(route_id, direction, (start, at), stop_ids, names, arr, live, incidents)
 
     @app.get("/api/incidents")
     async def incidents(

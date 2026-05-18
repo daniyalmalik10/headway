@@ -30,7 +30,7 @@
 </style>
 </head>
 <body>
-<div class="banner" id="simBanner">Synthetic data from the built-in simulator, not real VBB trains.</div>
+<div class="banner" id="banner"></div>
 <header>
   <h1>Headway</h1>
   <label>Line <select id="line"></select></label>
@@ -43,7 +43,7 @@
 </header>
 <main>
   <section class="panel" id="chart"><h2>Time–distance (Marey) chart</h2><div id="svg"></div>
-    <p class="note">Each line is a train: time runs left to right, stations top to bottom. Solid = inferred actual arrivals, dashed = VBB's current prediction. Lines squeezing together = bunching; wide empty bands = gaps.</p>
+    <p class="note">Each line is a train: time runs left to right, stations top to bottom. Solid = inferred actual arrivals, dashed = VBB's current prediction. Lines squeezing together = bunching; wide empty bands = gaps. <span id="credit"></span></p>
   </section>
   <aside>
     <section class="panel"><h2>Incidents in window</h2><div id="incidents" class="note">None.</div></section>
@@ -54,14 +54,18 @@
 const API = (new URLSearchParams(location.search).get("api")) || window.HEADWAY_API || "";
 const $ = (id) => document.getElementById(id);
 let mode = "live", playTimer = null, playAt = null, lines = [];
+let demo = null, frames = [], framesKey = null;  // set when no API answers and demo/ exists
 
-async function j(path) { const r = await fetch(API + path); if (!r.ok) throw new Error(path + " " + r.status); return r.json(); }
+async function get(url, opts) { const r = await fetch(url, opts); if (!r.ok) throw new Error(url + " " + r.status); return r.json(); }
+const j = (path, opts) => get(API + path, opts);
+const banner = (text) => { $("banner").textContent = text; $("banner").style.display = text ? "block" : "none"; };
 const fmt = (t) => new Date(t * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Berlin" });
 
 async function init() {
-  lines = await j("/api/lines");
-  $("line").innerHTML = lines.map(l => `<option value="${l.route_id}">${l.short_name}</option>`).join("");
-  $("simBanner").style.display = lines.some(l => l.route_id.startsWith("sim-")) ? "block" : "none";
+  try { lines = await j("/api/lines", { signal: AbortSignal.timeout(5000) }); }
+  catch (e) { if (await startDemo()) return; throw e; }
+  fillLines();
+  banner(lines.some(l => l.route_id.startsWith("sim-")) ? "Synthetic data from the built-in simulator, not real VBB trains." : "");
   onLine();
   loadScore();
   const es = new EventSource(API + "/api/stream");
@@ -74,6 +78,54 @@ async function init() {
   setInterval(() => { if (mode === "live") draw(); }, 10000);
 }
 
+function fillLines() {
+  $("line").innerHTML = lines.map(l => `<option value="${esc(l.route_id)}">${esc(l.short_name)}</option>`).join("");
+}
+
+// Without an API, play the frames written by `headway export-demo`.
+async function startDemo() {
+  let meta;
+  try { [meta, lines] = await Promise.all([get("demo/meta.json"), get("demo/lines.json")]); }
+  catch { return false; }
+  demo = meta; mode = "demo"; playAt = demo.start_ts;
+  const day = new Date(demo.date + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+  banner(demo.source === "vbb" ? `Recorded from VBB live data on ${day}`
+                               : "Recorded from the built-in simulator, not real VBB trains.");
+  if (demo.source === "vbb") $("credit").textContent = "Data: VBB Verkehrsverbund Berlin-Brandenburg GmbH, CC BY 4.0, processed by Headway.";
+  fillLines();
+  $("line").value = demo.default_route;
+  for (const id of ["mins", "liveBtn", "at"]) $(id).disabled = true;
+  $("mins").value = "60"; $("liveBtn").classList.remove("on");
+  onLine();
+  loadScore();
+  return true;
+}
+
+async function drawDemo() {
+  const key = `${$("line").value}-${$("dir").value}`;
+  if (framesKey !== key) {
+    const d = await get(`demo/marey/${encodeURIComponent(key)}.json`);
+    if (key !== `${$("line").value}-${$("dir").value}`) return;  // the user switched meanwhile
+    frames = d.frames; framesKey = key;
+  }
+  const f = frames.findLast(x => x.window[1] <= playAt) || frames[0];
+  $("fresh").innerHTML = `recording: <b>${fmt(playAt)}</b>`;
+  renderMarey(f); renderIncidents(f.incidents);
+}
+
+function playDemo() {
+  const stop = () => { clearInterval(playTimer); playTimer = null; $("playBtn").classList.remove("on"); };
+  if (playTimer) { stop(); return; }  // a second click pauses
+  if (playAt >= demo.end_ts) playAt = demo.start_ts;
+  $("playBtn").classList.add("on");
+  playTimer = setInterval(() => {
+    playAt = Math.min(playAt + 60, demo.end_ts);
+    if (playAt >= demo.end_ts) stop();
+    draw();
+  }, 1000);
+  draw();
+}
+
 function onLine() {
   const l = lines.find(x => x.route_id === $("line").value);
   $("dir").innerHTML = (l?.directions || [0]).map(d => `<option>${d}</option>`).join("");
@@ -82,6 +134,7 @@ function onLine() {
 
 async function draw() {
   const route = $("line").value; if (!route) return;
+  if (demo) return drawDemo();
   let q = `?direction=${$("dir").value}&minutes=${$("mins").value}`;
   if (mode !== "live" && playAt) q += `&at=${playAt}`;
   const d = await j(`/api/lines/${encodeURIComponent(route)}/marey${q}`);
@@ -91,8 +144,9 @@ async function draw() {
 function renderMarey(d) {
   const W = 900, H = Math.max(260, d.stops.length * 26 + 50), L = 150, R = 20, T = 20, B = 30;
   let [t0, t1] = d.window;
-  // In live mode show predictions 15 min into the future.
-  if (mode === "live") t1 += 900;
+  // Show predictions 15 min into the future, live or as they were at a demo frame.
+  const future = mode !== "past";
+  if (future) t1 += 900;
   const x = (t) => L + (t - t0) / (t1 - t0) * (W - L - R);
   const y = (i) => T + i * (H - T - B) / Math.max(1, d.stops.length - 1);
   const parts = [`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Marey chart">`];
@@ -107,12 +161,12 @@ function renderMarey(d) {
     const col = bad.has(tr.trip_id) ? "var(--bunch)" : "var(--actual)";
     const pts = (a) => a.filter(p => p[1] >= t0 && p[1] <= t1).map(p => `${x(p[1]).toFixed(1)},${y(p[0]).toFixed(1)}`).join(" ");
     if (tr.actual.length) parts.push(`<polyline points="${pts(tr.actual)}" fill="none" stroke="${col}" stroke-width="1.8"><title>${esc(tr.trip_id)}</title></polyline>`);
-    if (tr.predicted.length && mode === "live") {
+    if (tr.predicted.length && future) {
       const chain = tr.actual.length ? [tr.actual[tr.actual.length - 1], ...tr.predicted] : tr.predicted;
       parts.push(`<polyline points="${pts(chain)}" fill="none" stroke="${col}" stroke-opacity=".55" stroke-dasharray="4 3" stroke-width="1.4"/>`);
     }
   }
-  if (mode === "live") parts.push(`<line x1="${x(d.window[1])}" x2="${x(d.window[1])}" y1="${T}" y2="${H - B}" stroke="#e6e8ec55" stroke-dasharray="2 4"/>`);
+  if (future) parts.push(`<line x1="${x(d.window[1])}" x2="${x(d.window[1])}" y1="${T}" y2="${H - B}" stroke="#e6e8ec55" stroke-dasharray="2 4"/>`);
   parts.push("</svg>");
   $("svg").innerHTML = parts.join("");
 }
@@ -126,7 +180,8 @@ function renderIncidents(list) {
 
 async function loadScore() {
   try {
-    const s = await j("/api/scorecard");
+    const s = await (demo ? get("demo/scorecard.json") : j("/api/scorecard"));
+    if (!s) return;
     const rows = s.by_horizon.map(r => `<tr><td>${r.horizon}</td><td>${r.mae_model_s}</td><td>${r.mae_vbb_s}</td><td>${r.mae_persistence_s}</td>
       <td class="${r.skill_vs_vbb > 0 ? "win" : "lose"}">${(r.skill_vs_vbb * 100).toFixed(0)}%</td><td>${(r.coverage_p10_p90 * 100).toFixed(0)}%</td></tr>`).join("");
     $("score").innerHTML = `<p class="note">${esc(s.data_label)} · test days ${s.test_dates.join(", ")} · n=${s.overall.n}</p>
@@ -141,6 +196,7 @@ $("line").onchange = onLine; $("dir").onchange = draw; $("mins").onchange = draw
 $("liveBtn").onclick = () => { mode = "live"; clearInterval(playTimer); $("liveBtn").classList.add("on"); draw(); };
 $("at").onchange = () => { mode = "past"; playAt = Math.floor(new Date($("at").value).getTime() / 1000); $("liveBtn").classList.remove("on"); draw(); };
 $("playBtn").onclick = () => {
+  if (demo) { playDemo(); return; }
   if (!playAt) { alert("Pick a time in the time machine first."); return; }
   mode = "past"; $("liveBtn").classList.remove("on"); clearInterval(playTimer);
   playTimer = setInterval(() => { playAt += 60; draw(); }, 1000);  // 1 min of history per second
