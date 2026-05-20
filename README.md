@@ -85,8 +85,8 @@ docker compose exec processor headway export-demo --date YYYY-MM-DD --start 07:0
 ```
 
 With no API to talk to, the page loads those files, says which day they were recorded,
-and **Replay 60×** plays them. A live server, for example on Oracle Cloud's free tier, is
-optional. Both are described in [docs/deploy.md](docs/deploy.md).
+and **Replay 60×** plays them. A live server is optional: `deploy/oci/`
+creates and sets up a free Oracle Cloud VM by itself. Both are described in [docs/deploy.md](docs/deploy.md).
 
 ## Run it
 

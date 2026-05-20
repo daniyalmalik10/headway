@@ -1,0 +1,73 @@
+#cloud-config
+# First-boot setup for a Headway VM. This is a template: grab_vm.sh replaces the
+# settings marker below, so contact details are never committed.
+# On the VM: log in /var/log/headway-setup.log, result in /var/lib/headway/{ready,failed}.
+write_files:
+  - path: /etc/headway/setup.env
+    permissions: "0600"
+    encoding: b64
+    content: __HEADWAY_SETTINGS_B64__
+
+  - path: /etc/cron.d/headway
+    permissions: "0644"
+    content: |
+      # Weekly timetable refresh. ingest reads the route list only when it starts.
+      0 4 * * 1 root cd /home/ubuntu/headway && docker compose run --rm api load-static --download >> /var/log/headway-refresh.log 2>&1 && docker compose restart ingest >> /var/log/headway-refresh.log 2>&1
+
+  - path: /usr/local/sbin/headway-setup
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set -Eeuo pipefail
+      exec >>/var/log/headway-setup.log 2>&1
+      state=/var/lib/headway; app=/home/ubuntu/headway
+      mkdir -p "$state"; rm -f "$state/ready" "$state/failed"
+      trap 'echo "failed at line $LINENO: $BASH_COMMAND" | tee "$state/failed"' ERR
+      setting() { sed -n "s/^$1=//p" /etc/headway/setup.env; }
+      retry() {
+        local n
+        for n in 1 2 3 4 5; do "$@" && return 0; echo "attempt $n failed: $*"; sleep $((n * 15)); done
+        return 1
+      }
+
+      echo "== $(date -Is) packages"
+      export DEBIAN_FRONTEND=noninteractive
+      retry apt-get -o DPkg::Lock::Timeout=600 update
+      retry apt-get -o DPkg::Lock::Timeout=600 install -y docker.io docker-compose-v2 git curl cron
+      systemctl enable --now docker cron
+      usermod -aG docker ubuntu
+
+      echo "== $(date -Is) code"
+      if [[ ! -d $app/.git ]]; then
+        retry sudo -u ubuntu git clone --branch "$(setting HEADWAY_BRANCH)" "$(setting HEADWAY_REPO_URL)" "$app"
+      fi
+      cd "$app"
+      # The containers run as uid 10001 and must be able to write here.
+      mkdir -p data && chown 10001:10001 data
+      if [[ ! -f .env ]]; then
+        (umask 077
+         grep -v '^HEADWAY_USER_AGENT=' .env.example > .env
+         grep '^HEADWAY_USER_AGENT=' /etc/headway/setup.env >> .env)
+        chown ubuntu:ubuntu .env
+      fi
+
+      echo "== $(date -Is) build and start"
+      retry docker compose build
+      # Routes first: ingest exits while there are none.
+      retry docker compose run --rm api load-static
+      docker compose up -d
+
+      echo "== $(date -Is) health"
+      for _ in $(seq 60); do
+        if curl -fsS http://localhost:8000/healthz &&
+           docker compose ps --status running --services | grep -qx ingest; then
+          echo; date -Is > "$state/ready"; echo "== ready"; exit 0
+        fi
+        sleep 5
+      done
+      echo "not healthy after 5 minutes" | tee "$state/failed"
+      docker compose ps -a
+      exit 1
+
+runcmd:
+  - [/usr/local/sbin/headway-setup]

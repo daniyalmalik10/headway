@@ -40,30 +40,75 @@ To preview locally: `DRY_RUN=1 ./scripts/deploy_pages.sh data/demo`, then
 
 ## 2. Optional: run it live
 ### Server: Oracle Cloud Always Free (Frankfurt)
-1. Create an account with home region **eu-frankfurt-1** (data stays in Germany).
-2. Create a VM: shape `VM.Standard.A1.Flex`, **2 OCPU, 12 GB RAM** (the Always Free
-   limit since 15 Jun 2026), Ubuntu 24.04 aarch64, 100 GB boot volume.
-   If Frankfurt has no A1 capacity, retry later or at off-peak hours.
-3. Keep only port 22 open in the VCN security list. The tunnel in step 5 needs no open port.
-4. On the VM:
-   ```bash
-   sudo apt-get update && sudo apt-get install -y docker.io docker-compose-v2 git
-   sudo usermod -aG docker $USER            # then log out and back in
-   git clone https://github.com/daniyalmalik10/headway && cd headway
-   mkdir -p data && sudo chown 10001 data   # the containers run as uid 10001
-   cp .env.example .env && nano .env        # set HEADWAY_USER_AGENT with your contact
-   docker compose build
-   docker compose run --rm api load-static  # downloads VBB static GTFS, keeps rail
-   docker compose up -d
-   ```
-5. Put the API behind HTTPS with a free Cloudflare Tunnel (`cloudflared`), so no
-   certificate management is needed and the VM's IP stays private.
-6. Refresh static GTFS weekly: `crontab -e` →
-   `0 4 * * 1 cd ~/headway && docker compose run --rm api load-static --download && docker compose restart ingest`.
-   (`ingest` reads the route list only when it starts.)
+`deploy/oci/grab_vm.sh` asks for a free Arm VM until Oracle has one, and
+`deploy/oci/cloud-init.yaml` sets it up on first boot. Nothing is done by hand on the VM.
+Why this and not a PaaS: [ADR 0005](adr/0005-oracle-always-free-and-cloud-init.md).
 
-Oracle reclaims idle Always Free instances (under 20% CPU, network *and* memory for 7 days).
-Check the VM's memory use after a few days; below about 2.4 GB of 12 GB it may count as idle.
+**1. Account and API key.** Create a free account with home region **Germany Central
+(Frankfurt)**, which cannot be changed later. Then, on your machine:
+```bash
+brew install oci-cli jq        # or your system's packages
+oci setup config               # region eu-frankfurt-1; generates the API key in ~/.oci
+```
+In the console, open Profile → User settings → API keys → Add API key → Paste a public key,
+and paste the contents of `~/.oci/oci_api_key_public.pem`. Test with `oci iam region list`.
+Keep `~/.oci` and all private keys out of this repository.
+
+**2. Network.** In the console, open Networking → Virtual cloud networks → Start VCN Wizard →
+"VCN with Internet Connectivity" and keep the defaults. Only SSH (port 22) is open.
+
+**3. Settings.** `cp deploy/oci/.env.example deploy/oci/.env` and fill it in. The file is
+gitignored. To look up the IDs (a personal account can use its tenancy as compartment):
+```bash
+C=$(sed -n 's/^tenancy *= *//p' ~/.oci/config | head -1); echo "$C"
+oci network subnet list --compartment-id "$C" --query 'data[].{name:"display-name",id:id}' --output table
+oci compute image list --compartment-id "$C" --operating-system "Canonical Ubuntu" \
+  --operating-system-version 24.04 --shape VM.Standard.A1.Flex --sort-by TIMECREATED \
+  --query 'data[].{name:"display-name",id:id}' --output table     # newest first; not "Minimal"
+```
+Use the public subnet. Make an SSH key with `ssh-keygen -t ed25519 -f ~/.ssh/headway_oci` if needed.
+
+**4. Run it.**
+```bash
+./deploy/oci/grab_vm.sh --check            # checks settings and free limits, creates nothing
+mkdir -p ~/.local/state/headway-oci
+nohup caffeinate -i ./deploy/oci/grab_vm.sh >> ~/.local/state/headway-oci/grab.log 2>&1 &
+```
+(`caffeinate` is macOS only; leave it out on Linux.) It tries every availability domain, waits
+5 minutes and repeats, which can take minutes or days. It stops if the machine sleeps or
+restarts; starting it again is safe and never creates a second VM.
+
+| To | Run |
+| --- | --- |
+| follow it | `tail -f ~/.local/state/headway-oci/grab.log` |
+| see if it is running | `pgrep -fl grab_vm.sh` |
+| stop it | `kill $(cat ~/.local/state/headway-oci/lock/pid)` |
+| get the IP once it worked | `cat ~/.local/state/headway-oci/ip` |
+
+The script refuses anything but `VM.Standard.A1.Flex`, and refuses to go over the Always Free
+totals (2 OCPU, 12 GB memory, 200 GB disk), counting what already exists.
+
+**5. Use it.** First boot installs Docker, clones `main`, builds, loads the timetable and starts
+the stack.
+```bash
+IP=$(cat ~/.local/state/headway-oci/ip)
+ssh -i ~/.ssh/headway_oci ubuntu@$IP 'cloud-init status --wait; ls /var/lib/headway'   # want: ready
+ssh -i ~/.ssh/headway_oci -N -L 8000:localhost:8000 ubuntu@$IP   # then open http://localhost:8000
+```
+If it says `failed`, read `/var/log/headway-setup.log` on the VM. After fixing the cause,
+`sudo headway-setup` runs the setup again. The timetable is refreshed every Monday.
+
+To update the VM: `cd ~/headway && git pull && docker compose up -d --build`. Changes to
+`cloud-init.yaml` only affect new VMs.
+
+To delete the VM, terminate it in the console under Compute → Instances and tick "Permanently
+delete the attached boot volume". This also deletes the recorded archive, so copy `data/` first.
+
+The API has no login, so it stays private. To publish it, put a Cloudflare Tunnel
+(`cloudflared`) in front, which needs no open port.
+
+Oracle may reclaim an Always Free VM whose CPU, network *and* memory use all stay under 20%
+for 7 days. For 6 GB that is about 1.2 GB of memory, so check `free -h` after a few days.
 
 ### Frontend
 Deploy the page as in section 1 and point it at the API with
